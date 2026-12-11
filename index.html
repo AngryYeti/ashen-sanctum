@@ -1387,20 +1387,43 @@ html, body {
   color: #cbbba6;
 }
 
-/* Floating Tooltip */
+/* Floating Tooltip (Single or Side-by-Side Comparison) */
 #tooltip {
   position: fixed;
   z-index: 120;
   pointer-events: none;
   display: none;
-  width: 280px;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+}
+#tooltip.visible { display: flex; }
+.tt-card {
+  width: 274px;
   padding: 11px 13px;
   background: rgba(11, 9, 13, 0.97);
   border: 1px solid var(--border-gold);
-  box-shadow: 0 12px 34px rgba(0,0,0,0.92);
-  font-size: 12px;
+  box-shadow: 0 12px 34px rgba(0,0,0,0.92), inset 0 0 0 1px rgba(255, 224, 168, 0.08);
 }
-#tooltip.visible { display: block; }
+.tt-card.equipped-ref {
+  border-color: #5c5044;
+  background: rgba(14, 12, 16, 0.96);
+}
+.tt-card.rarity-border-common { border-color: #787066; }
+.tt-card.rarity-border-magic { border-color: #4b86d6; }
+.tt-card.rarity-border-rare { border-color: #c9a238; }
+.tt-card.rarity-border-legendary { border-color: #e37222; box-shadow: 0 12px 34px rgba(0,0,0,0.92), 0 0 18px rgba(235, 110, 32, 0.22); }
+.tt-badge {
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #b5a690;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(140, 106, 59, 0.25);
+}
 .tt-name {
   font-family: var(--font-display);
   font-size: 14px;
@@ -1419,6 +1442,26 @@ html, body {
   margin-bottom: 3px;
 }
 .tt-stat.magic { color: #7bb4ff; }
+.tt-compare {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(140, 106, 59, 0.3);
+}
+.tt-compare-title {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.tt-delta {
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.tt-delta.up { color: #5ce085; }
+.tt-delta.down { color: #f05660; }
+.tt-delta.same { color: #9c9284; }
 .tt-passive {
   margin-top: 7px;
   padding-top: 7px;
@@ -3997,6 +4040,7 @@ const COMBAT = {
     AUDIO.play(drop.item.rarity === 'legendary' ? 'legendary' : 'gold');
     FX.floatText(drop.x, drop.y, drop.item.name, { common: '#dfd6c5', magic: '#6cb0ff', rare: '#f5cf5b', legendary: '#ff8a36' }[drop.item.rarity], 13);
     WORLD.drops = WORLD.drops.filter(d => d !== drop);
+    if (UI._groundTooltipActive) UI.hideTooltip();
     SAVE.write(false);
     return true;
   },
@@ -5252,49 +5296,113 @@ const UI = {
     ).join('');
   },
 
+  STAT_LABELS: {
+    dmg: ['+', ' Attack & Spell Power'],
+    armor: ['+', ' Armor'],
+    hp: ['+', ' Max Life'],
+    mana: ['+', ' Max Mana'],
+    str: ['+', ' Strength'],
+    dex: ['+', ' Dexterity'],
+    int: ['+', ' Intelligence'],
+    vit: ['+', ' Vitality'],
+    crit: ['+', '% Critical Chance'],
+    lifeOnHit: ['+', ' Life on Hit'],
+    spd: ['+', '% Movement Speed']
+  },
+
   formatStatsHtml(item) {
-    const labels = {
-      dmg: ['+', ' Attack & Spell Power'],
-      armor: ['+', ' Armor'],
-      hp: ['+', ' Max Life'],
-      mana: ['+', ' Max Mana'],
-      str: ['+', ' Strength'],
-      dex: ['+', ' Dexterity'],
-      int: ['+', ' Intelligence'],
-      vit: ['+', ' Vitality'],
-      crit: ['+', '% Critical Chance'],
-      lifeOnHit: ['+', ' Life on Hit'],
-      spd: ['+', '% Movement Speed']
-    };
     return Object.entries(item.stats || {}).map(([k, v], idx) => {
-      const [pre, suf] = labels[k] || ['+', ' ' + k];
+      const [pre, suf] = this.STAT_LABELS[k] || ['+', ' ' + k];
       return `<div class="tt-stat ${idx > 0 ? 'magic' : ''}">${pre}${v}${suf}</div>`;
     }).join('');
   },
 
-  showItemTooltip(item, ev, hint = '') {
-    const tt = document.getElementById('tooltip');
-    tt.innerHTML = `
-      <div class="tt-name rarity-text-${item.rarity}">${item.glyph} ${item.name}</div>
-      <div class="tt-sub">
-        <span>${item.rarity.toUpperCase()} ${SLOT_META[item.slot].label}</span>
-        <span>Item Lv.${item.level} • ${item.value}g</span>
+  formatCompareHtml(item, equipped) {
+    if (!equipped) {
+      return `
+        <div class="tt-compare">
+          <div class="tt-compare-title">Comparison (${SLOT_META[item.slot].label} Slot Empty)</div>
+          <div class="tt-delta up">▲ Direct Upgrade — Slot Currently Empty</div>
+        </div>
+      `;
+    }
+    const keys = Array.from(new Set([...Object.keys(item.stats || {}), ...Object.keys(equipped.stats || {})]));
+    const rows = [];
+    for (const k of keys) {
+      const diff = (item.stats?.[k] || 0) - (equipped.stats?.[k] || 0);
+      if (diff === 0) continue;
+      const suf = (this.STAT_LABELS[k] || ['+', ' ' + k])[1];
+      const cls = diff > 0 ? 'up' : 'down';
+      const arrow = diff > 0 ? '▲' : '▼';
+      const sign = diff > 0 ? '+' : '';
+      rows.push(`<div class="tt-delta ${cls}">${arrow} ${sign}${diff}${suf}</div>`);
+    }
+    if (rows.length === 0) {
+      rows.push('<div class="tt-delta same">= Identical Base Stats</div>');
+    }
+    return `
+      <div class="tt-compare">
+        <div class="tt-compare-title">If Equipped (vs. ${equipped.name})</div>
+        ${rows.join('')}
       </div>
-      ${this.formatStatsHtml(item)}
-      ${item.passiveText ? `<div class="tt-passive">★ ${item.passiveText}</div>` : ''}
-      ${hint ? `<div class="tt-hint">${hint}</div>` : ''}
     `;
+  },
+
+  buildItemCardHtml(item, { badge = '', hint = '', compareWith = undefined, isEquippedRef = false } = {}) {
+    return `
+      <div class="tt-card rarity-border-${item.rarity}${isEquippedRef ? ' equipped-ref' : ''}">
+        ${badge ? `<div class="tt-badge">${badge}</div>` : ''}
+        <div class="tt-name rarity-text-${item.rarity}">${item.glyph} ${item.name}</div>
+        <div class="tt-sub">
+          <span>${item.rarity.toUpperCase()} ${SLOT_META[item.slot].label}</span>
+          <span>Item Lv.${item.level} • ${item.value}g</span>
+        </div>
+        ${this.formatStatsHtml(item)}
+        ${item.passiveText ? `<div class="tt-passive">★ ${item.passiveText}</div>` : ''}
+        ${compareWith !== undefined ? this.formatCompareHtml(item, compareWith) : ''}
+        ${hint ? `<div class="tt-hint">${hint}</div>` : ''}
+      </div>
+    `;
+  },
+
+  showItemTooltip(item, ev, hint = '', compare = true) {
+    const tt = document.getElementById('tooltip');
+    const equipped = PLAYER.equip[item.slot];
+    const isSameEquipped = !compare || (equipped && equipped.id === item.id);
+
+    if (isSameEquipped) {
+      tt.innerHTML = this.buildItemCardHtml(item, {
+        badge: 'Currently Equipped',
+        hint
+      });
+    } else {
+      let html = this.buildItemCardHtml(item, {
+        hint,
+        compareWith: equipped || null
+      });
+      if (equipped) {
+        html += this.buildItemCardHtml(equipped, {
+          badge: `Currently Equipped (${SLOT_META[equipped.slot].label})`,
+          isEquippedRef: true
+        });
+      }
+      tt.innerHTML = html;
+    }
+
     tt.classList.add('visible');
     this.moveTooltip(ev);
   },
 
   showSkillTooltip(idx, ev) {
+    this._groundTooltipActive = false;
     const sk = CLASSES[PLAYER.classId].skills[idx];
     const tt = document.getElementById('tooltip');
     tt.innerHTML = `
-      <div class="tt-name" style="color:var(--text-gold);">${sk.icon} ${sk.name}</div>
-      <div class="tt-sub"><span>Cost: ${sk.cost > 0 ? sk.cost + ' Mana' : 'Free'}</span><span>Cooldown: ${(sk.cd * (1 - PLAYER.derived.cdr)).toFixed(1)}s</span></div>
-      <div class="tt-stat">${sk.desc}</div>
+      <div class="tt-card">
+        <div class="tt-name" style="color:var(--text-gold);">${sk.icon} ${sk.name}</div>
+        <div class="tt-sub"><span>Cost: ${sk.cost > 0 ? sk.cost + ' Mana' : 'Free'}</span><span>Cooldown: ${(sk.cd * (1 - PLAYER.derived.cdr)).toFixed(1)}s</span></div>
+        <div class="tt-stat">${sk.desc}</div>
+      </div>
     `;
     tt.classList.add('visible');
     this.moveTooltip(ev);
@@ -5303,13 +5411,20 @@ const UI = {
   moveTooltip(ev) {
     const tt = document.getElementById('tooltip');
     if (!tt.classList.contains('visible')) return;
-    const x = Math.min(window.innerWidth - 295, ev.clientX + 16);
-    const y = Math.max(12, Math.min(window.innerHeight - tt.offsetHeight - 12, ev.clientY - 24));
+    const w = tt.offsetWidth || 280;
+    const h = tt.offsetHeight || 160;
+    let x = ev.clientX + 18;
+    if (x + w > window.innerWidth - 12) {
+      x = ev.clientX - w - 18;
+    }
+    x = Math.max(12, Math.min(window.innerWidth - w - 12, x));
+    const y = Math.max(12, Math.min(window.innerHeight - h - 12, ev.clientY - 24));
     tt.style.left = x + 'px';
     tt.style.top = y + 'px';
   },
 
   hideTooltip() {
+    this._groundTooltipActive = false;
     document.getElementById('tooltip').classList.remove('visible');
   },
 
@@ -5328,7 +5443,7 @@ const UI = {
         </div>
       `;
       if (it) {
-        card.onmouseenter = (ev) => this.showItemTooltip(it, ev, 'Click to Unequip');
+        card.onmouseenter = (ev) => this.showItemTooltip(it, ev, 'Click to Unequip', false);
         card.onmousemove = (ev) => this.moveTooltip(ev);
         card.onmouseleave = () => this.hideTooltip();
         card.onclick = () => {
@@ -6041,11 +6156,27 @@ const INPUT = {
     this.hoveredEnemy = null;
 
     for (const d of WORLD.drops) {
-      if (Math.hypot(d.x - this.worldMouseX, d.y - this.worldMouseY) < 28) {
+      const nearOrb = Math.hypot(d.x - this.worldMouseX, d.y - this.worldMouseY) < 28;
+      const nearPlate = d.kind === 'item' && Math.abs(this.worldMouseX - d.x) < 62 && this.worldMouseY >= d.y - 34 && this.worldMouseY <= d.y + 10;
+      if (nearOrb || nearPlate) {
         this.hoveredDrop = d;
         break;
       }
     }
+    if (this.hoveredDrop && this.hoveredDrop.kind === 'item' && !UI.hasOpenModal()) {
+      const ev = { clientX: this.mouseX, clientY: this.mouseY };
+      if (!UI._groundTooltipActive || UI._groundTooltipId !== this.hoveredDrop.id) {
+        UI.showItemTooltip(this.hoveredDrop.item, ev, 'Click to Pick Up', true);
+        UI._groundTooltipActive = true;
+        UI._groundTooltipId = this.hoveredDrop.id;
+      } else {
+        UI.moveTooltip(ev);
+      }
+    } else if (UI._groundTooltipActive) {
+      UI.hideTooltip();
+      UI._groundTooltipId = null;
+    }
+
     for (const n of WORLD.npcs) {
       if (Math.hypot(n.x - this.worldMouseX, n.y - this.worldMouseY) < 30) {
         this.hoveredNpc = n;
